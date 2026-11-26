@@ -11,6 +11,7 @@ from torch_geometric.data import Batch, Data
 sys.modules.setdefault("aleph_classes_graph", ModuleType("aleph_classes_graph")).AlephPDB = None
 
 import graph_to_pytorch as ta
+import database_processing as ds
 from retrieval_metrics import embed_graphs, family_sensitivity
 from torch_geometric.loader import DataLoader
 
@@ -129,7 +130,6 @@ def test_update_ema():
 '''
 RETRIEVAL METRICS TESTS
 '''
-
 def unit(*v):
     return torch.nn.functional.normalize(torch.tensor(v, dtype=torch.float32), dim=-1)
 
@@ -171,3 +171,104 @@ def test_embed_graphs_keeps_order_and_rows():
     assert rows == [(f"g{i}", f"f{i}") for i in range(5)]
     assert z.shape == (5, 8) and not model.training
     assert torch.allclose(z[3], model(graphs[3]).squeeze(0), atol=1e-5)
+
+'''
+DATA PREPROCESSING TESTS
+'''
+def atom_line(serial, res_seq):
+    return (f"ATOM  {serial:5d}  CA  ALA A{res_seq:4d}    "
+            f"{0.0:8.3f}{0.0:8.3f}{0.0:8.3f}  1.00  0.00           C\n")
+
+
+def make_db(tmp_path, families):
+    """families: {family: [sid, ...]} -> folder with family/sid.pdb files."""
+    for fam, sids in families.items():
+        (tmp_path / fam).mkdir()
+        for sid in sids:
+            (tmp_path / fam / f"{sid}.pdb").write_text("")
+        (tmp_path / fam / "ignored.ent").write_text("")
+    return tmp_path
+
+
+def selection_from(rows):
+    selection = ds.DataSelection("unused")
+    selection.full_database = rows
+    return selection
+
+
+ROWS = [f"d{f}{i} fam{f}" for f in range(5) for i in range(4)]  # 5 families x 4 PDBs
+
+
+def test_count_residues(tmp_path):
+    path = tmp_path / "p.pdb"
+    path.write_text(atom_line(1, 1) + atom_line(2, 2) + atom_line(3, 3) + "END\n")
+    assert ds.count_residues(str(path)) == 3
+
+
+def test_locate_pdbs_filters_by_size(tmp_path, monkeypatch):
+    db = make_db(tmp_path, {"a.1.1.1": ["ok1", "small"], "b.1.1.1": ["ok2", "big"]})
+    sizes = {"ok1": 100, "ok2": 500, "small": 19, "big": 501}
+    monkeypatch.setattr(ds, "count_residues", lambda path: sizes[path.split("/")[-1][:-4]])
+    selection = ds.DataSelection(str(db))
+    selection.locate_pdbs()
+    assert set(selection.full_database) == {"ok1 a.1.1.1", "ok2 b.1.1.1"}
+    bad = (db / "_bad.txt").read_text()
+    assert "small a.1.1.1 #19 residues" in bad and "big b.1.1.1 #501 residues" in bad
+
+
+def test_locate_pdbs_reuses_good_file(tmp_path, monkeypatch):
+    (tmp_path / "_good.txt").write_text("x a.1\ny b.2\n")
+    monkeypatch.setattr(ds, "count_residues", lambda path: pytest.fail("should not re-filter"))
+    selection = ds.DataSelection(str(tmp_path))
+    selection.locate_pdbs()
+    assert selection.full_database == ["x a.1", "y b.2"]
+
+
+def test_locate_pdbs_missing_database(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        ds.DataSelection(str(tmp_path / "nope")).locate_pdbs()
+
+
+def test_make_selection_random():
+    selected = selection_from(ROWS).make_selection(7)
+    assert len(selected) == len(set(selected)) == 7 and set(selected) <= set(ROWS)
+    assert selected == selection_from(ROWS).make_selection(7)  # same seed, same result
+
+
+def test_make_selection_blacklist():
+    blacklist = ROWS[:4]  # all of fam0
+    selected = selection_from(ROWS).make_selection(16, blacklist=blacklist)
+    assert not set(selected) & set(blacklist)
+    blacklist = ["d10 fam1"]
+    selected = selection_from(ROWS).make_selection(16, blacklist=blacklist, force_family=True)
+    assert not any(row.endswith("fam1") for row in selected)  # whole family excluded
+
+
+def test_make_selection_force_family_groups_families():
+    selected = selection_from(ROWS).make_selection(8, force_family=True)
+    families = {row.split()[1] for row in selected}
+    assert len(selected) == 8 and len(families) == 2  # two complete families
+
+
+def test_make_selection_too_many():
+    with pytest.raises(ValueError):
+        selection_from(ROWS).make_selection(21)
+
+
+def test_create_sets(tmp_path):
+    sets = selection_from(ROWS).create_sets([0.8, 0.2], output=str(tmp_path), force_family=False)
+    assert [len(s) for s in sets.values()] == [16, 4]
+    assert not set(sets["set_1"]) & set(sets["set_2"])
+    assert (tmp_path / "set_2.txt").read_text().splitlines() == sets["set_2"]
+
+
+def test_create_sets_force_family_keeps_families_apart(tmp_path):
+    sets = selection_from(ROWS).create_sets([0.6, 0.4], size=20, output=str(tmp_path))
+    fams = [{row.split()[1] for row in s} for s in sets.values()]
+    assert [len(s) for s in sets.values()] == [12, 8]
+    assert not fams[0] & fams[1]
+
+
+def test_create_sets_largest_remainder(tmp_path):
+    sets = selection_from(ROWS).create_sets([1, 1, 1], size=20, output=str(tmp_path), force_family=False)
+    assert sorted(len(s) for s in sets.values()) == [6, 7, 7]
