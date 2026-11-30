@@ -18,12 +18,10 @@ The folder old contains the files from previous deliverables that I am no longer
     -graphnn.py contains the model training pipeline. 
     -d2xyka_.pse contains the PyMol session mentioned in the report. 
 
-aleph_classes_graph.py is used to annotate the data with ALEPH
+In main:
 
-automatic_tests.py contains automatic tests to ensure the code and its changes work properly
-
-database_processing.py contains the data curation process
-
-graph_to_pytorch.py contains the updated training pipeline, as well as the graph formation functions
-
-retrieval_metrics.py contains the score function
+    -aleph_classes_graph.py is used to annotate the data with ALEPH
+    -automatic_tests.py contains automatic tests to ensure the code and its changes work properly
+    -database_processing.py contains the data curation process
+    -graph_to_pytorch.py contains the updated training pipeline, as well as the graph formation functions
+    -retrieval_metrics.py contains the score function
